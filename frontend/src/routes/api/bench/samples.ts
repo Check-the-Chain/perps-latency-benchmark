@@ -1,6 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router"
 
-import { proxyBenchJSONWithFallback } from "@/api/bench.server"
+import {
+  proxyBenchJSONWithFallback,
+  resolvePreviewVenuesFromRequest,
+} from "@/api/bench.server"
 import { resolveBenchWindow } from "@/api/bench-window.server"
 
 const MAX_LIMIT = 10000
@@ -22,7 +25,8 @@ export const Route = createFileRoute("/api/bench/samples")({
 
         return proxyBenchJSONWithFallback(
           `/api/dashboard/samples?window=${resolved.apiWindow}&limit=${safeLimit}`,
-          `/api/samples?window=${resolved.apiWindow}&limit=${safeLimit}`
+          `/api/samples?window=${resolved.apiWindow}&limit=${safeLimit}`,
+          { previewVenues: resolvePreviewVenuesFromRequest(request) }
         )
       },
     },

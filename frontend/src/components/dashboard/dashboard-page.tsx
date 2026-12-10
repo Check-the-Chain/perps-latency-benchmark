@@ -11,6 +11,7 @@ import {
   SUMMARY_WINDOW_OPTIONS,
   WINDOW_OPTIONS,
   advancedAuthSessionQueryOptions,
+  appendPreviewParam,
   DEFAULT_WINDOW,
   exchangeTPSQueryOptions,
   healthQueryOptions,
@@ -21,6 +22,7 @@ import {
   latestQueryOptions,
   loginAdvanced,
   logoutAdvanced,
+  parsePreviewSearchParam,
   takerCostSeriesQueryOptions,
   type SamplesResponse,
   type Sample,
@@ -42,7 +44,10 @@ import { MethodologyPanel } from "@/components/dashboard/methodology-panel"
 import { MetricCard } from "@/components/dashboard/metric-card"
 import { StatusPill } from "@/components/dashboard/status-pill"
 import { TakerCostPanel } from "@/components/dashboard/taker-cost-panel"
-import { VenueName } from "@/components/dashboard/venue-logo"
+import {
+  VenueName,
+  formatVenueLabel,
+} from "@/components/dashboard/venue-logo"
 import {
   Dialog,
   DialogContent,
@@ -80,7 +85,8 @@ const NAV_ITEMS = [
   { href: "#methodology", label: "Methodology" },
 ] as const
 
-export function DashboardPage() {
+export function DashboardPage({ preview }: { preview?: string } = {}) {
+  const normalizedPreview = parsePreviewSearchParam(preview)
   const [filters, setFilters] = useState<DashboardFilters>({
     subtractNetworkFloor: false,
     venues: "all",
@@ -97,10 +103,16 @@ export function DashboardPage() {
   const advancedAuth = useQuery(advancedAuthSessionQueryOptions())
   const isAdvancedAuthenticated = advancedAuth.data?.authenticated === true
   const longChartWindow = isLongChartWindow(filters.window)
-  const latest = useQuery(latestQueryOptions(summaryWindow))
-  const latencySeries = useQuery(latencySeriesQueryOptions(filters.window))
-  const takerCostSeries = useQuery(takerCostSeriesQueryOptions(filters.window))
-  const exchangeTPS = useQuery(exchangeTPSQueryOptions(filters.window))
+  const latest = useQuery(latestQueryOptions(summaryWindow, normalizedPreview))
+  const latencySeries = useQuery(
+    latencySeriesQueryOptions(filters.window, normalizedPreview)
+  )
+  const takerCostSeries = useQuery(
+    takerCostSeriesQueryOptions(filters.window, normalizedPreview)
+  )
+  const exchangeTPS = useQuery(
+    exchangeTPSQueryOptions(filters.window, undefined, normalizedPreview)
+  )
   const isLatestLoading = latest.isLoading && !latest.data
   const isLatencySeriesLoading = latencySeries.isLoading && !latencySeries.data
   const isTakerCostSeriesLoading =
@@ -222,14 +234,41 @@ export function DashboardPage() {
     () => windowOptions.map((window) => ({ label: window, value: window })),
     [windowOptions]
   )
+  const visibleVenues = useMemo(
+    () =>
+      uniqueSorted([
+        ...visibleSummaries.map((row) => row.venue),
+        ...visibleMeasurements.map((sample) => sample.venue),
+        ...visibleCostMeasurements.map((sample) => sample.venue),
+      ]),
+    [visibleCostMeasurements, visibleMeasurements, visibleSummaries]
+  )
+  const previewBadgeLabel = useMemo(() => {
+    if (!normalizedPreview) {
+      return null
+    }
+    const requested = normalizedPreview.split(",")
+    if (requested.includes("all")) {
+      return "Preview mode"
+    }
+    const visibleSet = new Set(visibleVenues.map((venue) => venue.toLowerCase()))
+    const matched = requested.filter((venue) => visibleSet.has(venue))
+    if (matched.length === 0) {
+      return null
+    }
+    return `Preview: ${matched.map(formatVenueLabel).join(", ")}`
+  }, [normalizedPreview, visibleVenues])
   const loadLatencyExportSamples = useCallback(
     async (window: string) => {
       const data = await fetchDashboardJSON<SamplesResponse>(
-        `/api/bench/latency-series?window=${window}&limit=100000`
+        appendPreviewParam(
+          `/api/bench/latency-series?window=${window}&limit=100000`,
+          normalizedPreview
+        )
       )
       return data.samples.filter((sample) => isVisibleVenue(sample.venue))
     },
-    []
+    [normalizedPreview]
   )
   const loadPostOnlyExportSamples = useCallback(
     async (window: string) =>
@@ -273,14 +312,17 @@ export function DashboardPage() {
   const loadTakerCostExportSamples = useCallback(
     async (window: string) => {
       const data = await fetchDashboardJSON<SamplesResponse>(
-        `/api/bench/taker-cost-series?window=${window}&limit=100000`
+        appendPreviewParam(
+          `/api/bench/taker-cost-series?window=${window}&limit=100000`,
+          normalizedPreview
+        )
       )
       return filterSamples(
         data.samples.filter((sample) => isVisibleVenue(sample.venue)),
         filters
       )
     },
-    [filters]
+    [filters, normalizedPreview]
   )
 
   useEffect(() => {
@@ -322,6 +364,9 @@ export function DashboardPage() {
               <StatusPill>
                 {formatCount(stats.measurementCount)} measurements
               </StatusPill>
+              {previewBadgeLabel ? (
+                <StatusPill>{previewBadgeLabel}</StatusPill>
+              ) : null}
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -497,6 +542,9 @@ export function DashboardPage() {
               "venues",
               selectedVenueList(filters.venues, exchangeTPSVenues).join(",")
             )
+            if (normalizedPreview) {
+              params.set("preview", normalizedPreview)
+            }
             return `/api/bench/exchange-tps-export?${params.toString()}`
           }}
           exportWindowOptions={exportWindowOptions}
@@ -547,7 +595,7 @@ export function DashboardPage() {
         <InfrastructurePanel />
       </section>
       <section id="methodology" className="scroll-mt-16">
-        <MethodologyPanel />
+        <MethodologyPanel visibleVenues={visibleVenues} />
       </section>
     </div>
   )

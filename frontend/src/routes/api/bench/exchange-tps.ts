@@ -1,6 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router"
 
-import { proxyBenchJSON } from "@/api/bench.server"
+import {
+  proxyBenchJSON,
+  resolvePreviewVenuesFromRequest,
+} from "@/api/bench.server"
 import { resolveBenchWindow } from "@/api/bench-window.server"
 import {
   EXCHANGE_TPS_BUCKETS,
@@ -33,7 +36,8 @@ export const Route = createFileRoute("/api/bench/exchange-tps")({
             : exchangeTPSWindowLimit(resolved.window, safeBucket)
 
         return proxyBenchJSON(
-          `/api/exchange-tps?window=${resolved.apiWindow}&bucket=${safeBucket}&limit=${safeLimit}`
+          `/api/exchange-tps?window=${resolved.apiWindow}&bucket=${safeBucket}&limit=${safeLimit}`,
+          { previewVenues: resolvePreviewVenuesFromRequest(request) }
         )
       },
     },

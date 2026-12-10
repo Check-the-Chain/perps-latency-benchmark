@@ -1,6 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router"
 
-import { fetchBenchJSON } from "@/api/bench.server"
+import {
+  fetchBenchJSON,
+  filterBenchJSON,
+  resolvePreviewVenuesFromRequest,
+} from "@/api/bench.server"
 import {
   exchangeTPSBucketForWindow,
   exchangeTPSWindowLimit,
@@ -19,8 +23,12 @@ export const Route = createFileRoute("/api/bench/exchange-tps-export")({
         }
 
         const bucket = exchangeTPSBucketForWindow(resolved.window)
-        const data = await fetchBenchJSON<ExchangeTPSResponse>(
-          `/api/exchange-tps?window=${resolved.apiWindow}&bucket=${bucket}&limit=${exchangeTPSWindowLimit(resolved.window, bucket)}`
+        const previewVenues = resolvePreviewVenuesFromRequest(request)
+        const apiPath = `/api/exchange-tps?window=${resolved.apiWindow}&bucket=${bucket}&limit=${exchangeTPSWindowLimit(resolved.window, bucket)}`
+        const data = filterBenchJSON(
+          apiPath,
+          await fetchBenchJSON<ExchangeTPSResponse>(apiPath),
+          previewVenues
         )
         const venues = selectedVenues(url.searchParams.get("venues"))
         const filteredData = venues
@@ -35,6 +43,9 @@ export const Route = createFileRoute("/api/bench/exchange-tps-export")({
           "Content-Disposition",
           `attachment; filename="exchange-tps-${resolved.window}-${bucket}.csv"`
         )
+        if (previewVenues.length > 0) {
+          headers.set("Cache-Control", "private, no-store")
+        }
         return new Response(exchangeTPSCSV(filteredData), { headers })
       },
     },

@@ -272,6 +272,34 @@ export function isPublicSummaryWindowOption(
   )
 }
 
+export function parsePreviewSearchParam(value: unknown): string | undefined {
+  const rawValues = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? [value]
+      : []
+
+  const venues = [
+    ...new Set(
+      rawValues
+        .flatMap((entry) => (typeof entry === "string" ? entry.split(",") : []))
+        .map((venue) => venue.trim().toLowerCase())
+        .filter((venue) => /^[a-z0-9_-]+$/.test(venue))
+    ),
+  ].sort((left, right) => left.localeCompare(right))
+
+  return venues.length > 0 ? venues.join(",") : undefined
+}
+
+export function appendPreviewParam(path: string, preview?: string) {
+  const normalized = parsePreviewSearchParam(preview)
+  if (!normalized) {
+    return path
+  }
+  const separator = path.includes("?") ? "&" : "?"
+  return `${path}${separator}preview=${encodeURIComponent(normalized)}`
+}
+
 export function healthQueryOptions() {
   return queryOptions({
     queryKey: ["bench-health"],
@@ -280,21 +308,35 @@ export function healthQueryOptions() {
   })
 }
 
-export function latestQueryOptions(window: SummaryWindowOption) {
+export function latestQueryOptions(
+  window: SummaryWindowOption,
+  preview?: string
+) {
+  const normalizedPreview = parsePreviewSearchParam(preview)
   return queryOptions({
-    queryKey: ["bench-latest", window],
+    queryKey: normalizedPreview
+      ? ["bench-latest", window, normalizedPreview]
+      : ["bench-latest", window],
     queryFn: () =>
-      fetchJSON<LatestResponse>(`/api/bench/latest?window=${window}`),
+      fetchJSON<LatestResponse>(
+        appendPreviewParam(`/api/bench/latest?window=${window}`, normalizedPreview)
+      ),
     refetchInterval: 5_000,
   })
 }
 
-export function samplesQueryOptions(window: WindowOption) {
+export function samplesQueryOptions(window: WindowOption, preview?: string) {
+  const normalizedPreview = parsePreviewSearchParam(preview)
   return queryOptions({
-    queryKey: ["bench-samples", window],
+    queryKey: normalizedPreview
+      ? ["bench-samples", window, normalizedPreview]
+      : ["bench-samples", window],
     queryFn: () =>
       fetchJSON<SamplesResponse>(
-        `/api/bench/samples?window=${window}&limit=10000`
+        appendPreviewParam(
+          `/api/bench/samples?window=${window}&limit=10000`,
+          normalizedPreview
+        )
       ),
     refetchInterval: 30_000,
     refetchOnWindowFocus: false,
@@ -302,12 +344,21 @@ export function samplesQueryOptions(window: WindowOption) {
   })
 }
 
-export function latencySeriesQueryOptions(window: WindowOption) {
+export function latencySeriesQueryOptions(
+  window: WindowOption,
+  preview?: string
+) {
+  const normalizedPreview = parsePreviewSearchParam(preview)
   return queryOptions({
-    queryKey: ["bench-latency-series", window],
+    queryKey: normalizedPreview
+      ? ["bench-latency-series", window, normalizedPreview]
+      : ["bench-latency-series", window],
     queryFn: () =>
       fetchJSON<SamplesResponse>(
-        `/api/bench/latency-series?window=${window}&limit=${seriesWindowLimit(window)}`
+        appendPreviewParam(
+          `/api/bench/latency-series?window=${window}&limit=${seriesWindowLimit(window)}`,
+          normalizedPreview
+        )
       ),
     refetchInterval: 30_000,
     refetchOnWindowFocus: false,
@@ -315,12 +366,21 @@ export function latencySeriesQueryOptions(window: WindowOption) {
   })
 }
 
-export function takerCostSeriesQueryOptions(window: WindowOption) {
+export function takerCostSeriesQueryOptions(
+  window: WindowOption,
+  preview?: string
+) {
+  const normalizedPreview = parsePreviewSearchParam(preview)
   return queryOptions({
-    queryKey: ["bench-taker-cost-series", window],
+    queryKey: normalizedPreview
+      ? ["bench-taker-cost-series", window, normalizedPreview]
+      : ["bench-taker-cost-series", window],
     queryFn: () =>
       fetchJSON<SamplesResponse>(
-        `/api/bench/taker-cost-series?window=${window}&limit=${seriesWindowLimit(window)}`
+        appendPreviewParam(
+          `/api/bench/taker-cost-series?window=${window}&limit=${seriesWindowLimit(window)}`,
+          normalizedPreview
+        )
       ),
     refetchInterval: 30_000,
     refetchOnWindowFocus: false,
@@ -330,13 +390,20 @@ export function takerCostSeriesQueryOptions(window: WindowOption) {
 
 export function exchangeTPSQueryOptions(
   window: WindowOption,
-  bucket: ExchangeTPSBucket = exchangeTPSBucketForWindow(window)
+  bucket: ExchangeTPSBucket = exchangeTPSBucketForWindow(window),
+  preview?: string
 ) {
+  const normalizedPreview = parsePreviewSearchParam(preview)
   return queryOptions({
-    queryKey: ["bench-exchange-tps", window, bucket],
+    queryKey: normalizedPreview
+      ? ["bench-exchange-tps", window, bucket, normalizedPreview]
+      : ["bench-exchange-tps", window, bucket],
     queryFn: () =>
       fetchJSON<ExchangeTPSResponse>(
-        `/api/bench/exchange-tps?window=${window}&bucket=${bucket}&limit=${exchangeTPSWindowLimit(window, bucket)}`
+        appendPreviewParam(
+          `/api/bench/exchange-tps?window=${window}&bucket=${bucket}&limit=${exchangeTPSWindowLimit(window, bucket)}`,
+          normalizedPreview
+        )
       ),
     refetchInterval: 30_000,
     refetchOnWindowFocus: false,

@@ -1,6 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router"
 
-import { proxyBenchJSON } from "@/api/bench.server"
+import {
+  proxyBenchJSON,
+  resolvePreviewVenuesFromRequest,
+} from "@/api/bench.server"
 import { resolveSummaryWindow } from "@/api/bench-window.server"
 
 export const Route = createFileRoute("/api/bench/latest")({
@@ -14,7 +17,8 @@ export const Route = createFileRoute("/api/bench/latest")({
         }
 
         return proxyBenchJSON(
-          `/api/latest?window=${resolved.apiWindow}&limit=${resolved.limit}`
+          `/api/latest?window=${resolved.apiWindow}&limit=${resolved.limit}`,
+          { previewVenues: resolvePreviewVenuesFromRequest(request) }
         )
       },
     },
