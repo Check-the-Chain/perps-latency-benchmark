@@ -24,15 +24,18 @@ const METHODOLOGIES = [
     venue: "Aster",
     text: "Post-only BTCUSDT order using GTX time-in-force. Confirm latency is measured from completed order-submit write to the matching user data stream ORDER_TRADE_UPDATE event for the client order ID. The HTTP submit response is shown on hover.",
   },
-] as const
-
-const OPTIONAL_METHODOLOGIES = [
   {
     key: "atlas",
     venue: "ATLAS",
     text: "Post-only and market IOC BTCUSDT-PERP orders. Single-order submits use the persistent sequencer WebSocket and private account-feed stream.orders confirmation. Batch view uses manual fanout over concurrent HTTPS sequencer requests across increasing nonce channels.",
   },
 ] as const
+
+const OPTIONAL_METHODOLOGIES: ReadonlyArray<{
+  key: string
+  venue: string
+  text: string
+}> = []
 
 export function MethodologyPanel({
   visibleVenues = [],
