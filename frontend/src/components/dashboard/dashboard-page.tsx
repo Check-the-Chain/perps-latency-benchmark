@@ -69,6 +69,7 @@ import {
 } from "@/lib/latency-metric"
 
 const HIDDEN_FRONTEND_VENUES = new Set(["edgex"])
+const DEFAULT_UNSELECTED_VENUES = ["aster", "extended"] as const
 const GITHUB_URL = "https://github.com/Check-the-Chain/perps-latency-benchmark"
 type CancelChartScenario = "single" | "batch"
 
@@ -89,7 +90,7 @@ export function DashboardPage({ preview }: { preview?: string } = {}) {
   const normalizedPreview = parsePreviewSearchParam(preview)
   const [filters, setFilters] = useState<DashboardFilters>({
     subtractNetworkFloor: false,
-    venues: "all",
+    unselectedVenues: [...DEFAULT_UNSELECTED_VENUES],
     window: DEFAULT_WINDOW,
   })
   const [chartScale, setChartScale] = useState<LatencyScaleMode>("log")
@@ -176,9 +177,11 @@ export function DashboardPage({ preview }: { preview?: string } = {}) {
   const exchangeTPSRows = useMemo(
     () =>
       (exchangeTPS.data?.series ?? []).filter(
-        (row) => isVisibleVenue(row.venue) && matchesVenue(filters.venues, row.venue)
+        (row) =>
+          isVisibleVenue(row.venue) &&
+          matchesVenue(filters.unselectedVenues, row.venue)
       ),
-    [exchangeTPS.data?.series, filters.venues]
+    [exchangeTPS.data?.series, filters.unselectedVenues]
   )
   const exchangeTPSVenues = useMemo(
     () =>
@@ -469,13 +472,23 @@ export function DashboardPage({ preview }: { preview?: string } = {}) {
           loadExportSamples={loadPostOnlyExportSamples}
           samples={postOnlySamples}
           scaleMode={chartScale}
-          selectedVenues={selectedVenueList(filters.venues, postOnlyVenues)}
+          selectedVenues={selectedVenueList(
+            filters.unselectedVenues,
+            postOnlyVenues
+          )}
           showExports={isAdvancedAuthenticated}
           venues={postOnlyVenues}
           valueForSample={confirmationValueForSample}
           onScaleModeChange={setChartScale}
           onVenueSelectionChange={(venues) =>
-            setFilters((current) => ({ ...current, venues }))
+            setFilters((current) => ({
+              ...current,
+              unselectedVenues: mergeChartVenueSelection(
+                current.unselectedVenues,
+                postOnlyVenues,
+                venues
+              ),
+            }))
           }
         />
       </section>
@@ -490,13 +503,23 @@ export function DashboardPage({ preview }: { preview?: string } = {}) {
           loadExportSamples={loadBatchPostOnlyExportSamples}
           samples={batchPostOnlySamples}
           scaleMode={chartScale}
-          selectedVenues={selectedVenueList(filters.venues, batchPostOnlyVenues)}
+          selectedVenues={selectedVenueList(
+            filters.unselectedVenues,
+            batchPostOnlyVenues
+          )}
           showExports={isAdvancedAuthenticated}
           venues={batchPostOnlyVenues}
           valueForSample={confirmationValueForSample}
           onScaleModeChange={setChartScale}
           onVenueSelectionChange={(venues) =>
-            setFilters((current) => ({ ...current, venues }))
+            setFilters((current) => ({
+              ...current,
+              unselectedVenues: mergeChartVenueSelection(
+                current.unselectedVenues,
+                batchPostOnlyVenues,
+                venues
+              ),
+            }))
           }
         />
       </section>
@@ -522,14 +545,24 @@ export function DashboardPage({ preview }: { preview?: string } = {}) {
           loadExportSamples={loadCancelExportSamples}
           samples={cancelSamples}
           scaleMode={chartScale}
-          selectedVenues={selectedVenueList(filters.venues, cancelVenues)}
+          selectedVenues={selectedVenueList(
+            filters.unselectedVenues,
+            cancelVenues
+          )}
           showExports={isAdvancedAuthenticated}
           venues={cancelVenues}
           valueForSample={cancelValueForSample}
           valueLabel="Cancel confirmation"
           onScaleModeChange={setChartScale}
           onVenueSelectionChange={(venues) =>
-            setFilters((current) => ({ ...current, venues }))
+            setFilters((current) => ({
+              ...current,
+              unselectedVenues: mergeChartVenueSelection(
+                current.unselectedVenues,
+                cancelVenues,
+                venues
+              ),
+            }))
           }
         />
       </section>
@@ -540,7 +573,10 @@ export function DashboardPage({ preview }: { preview?: string } = {}) {
             const params = new URLSearchParams({ window })
             params.set(
               "venues",
-              selectedVenueList(filters.venues, exchangeTPSVenues).join(",")
+              selectedVenueList(
+                filters.unselectedVenues,
+                exchangeTPSVenues
+              ).join(",")
             )
             if (normalizedPreview) {
               params.set("preview", normalizedPreview)
@@ -550,13 +586,23 @@ export function DashboardPage({ preview }: { preview?: string } = {}) {
           exportWindowOptions={exportWindowOptions}
           isLoading={isExchangeTPSLoading}
           scaleMode={chartScale}
-          selectedVenues={selectedVenueList(filters.venues, exchangeTPSVenues)}
+          selectedVenues={selectedVenueList(
+            filters.unselectedVenues,
+            exchangeTPSVenues
+          )}
           rows={exchangeTPSRows}
           venues={exchangeTPSVenues}
           showExports={isAdvancedAuthenticated}
           onScaleModeChange={setChartScale}
           onVenueSelectionChange={(venues) =>
-            setFilters((current) => ({ ...current, venues }))
+            setFilters((current) => ({
+              ...current,
+              unselectedVenues: mergeChartVenueSelection(
+                current.unselectedVenues,
+                exchangeTPSVenues,
+                venues
+              ),
+            }))
           }
         />
       </section>
@@ -571,13 +617,23 @@ export function DashboardPage({ preview }: { preview?: string } = {}) {
           loadExportSamples={loadTakerExportSamples}
           samples={takerSamples}
           scaleMode={chartScale}
-          selectedVenues={selectedVenueList(filters.venues, takerVenues)}
+          selectedVenues={selectedVenueList(
+            filters.unselectedVenues,
+            takerVenues
+          )}
           showExports={isAdvancedAuthenticated}
           venues={takerVenues}
           valueForSample={confirmationValueForSample}
           onScaleModeChange={setChartScale}
           onVenueSelectionChange={(venues) =>
-            setFilters((current) => ({ ...current, venues }))
+            setFilters((current) => ({
+              ...current,
+              unselectedVenues: mergeChartVenueSelection(
+                current.unselectedVenues,
+                takerVenues,
+                venues
+              ),
+            }))
           }
         />
       </section>
@@ -778,11 +834,13 @@ async function fetchDashboardJSON<T>(path: string): Promise<T> {
 }
 
 function filterSummaries(rows: Array<SummaryRow>, filters: DashboardFilters) {
-  return rows.filter((row) => matchesVenue(filters.venues, row.venue))
+  return rows.filter((row) => matchesVenue(filters.unselectedVenues, row.venue))
 }
 
 function filterSamples(samples: Array<Sample>, filters: DashboardFilters) {
-  return samples.filter((sample) => matchesVenue(filters.venues, sample.venue))
+  return samples.filter((sample) =>
+    matchesVenue(filters.unselectedVenues, sample.venue)
+  )
 }
 
 function getStats(rows: Array<SummaryRow>, subtractNetworkFloor: boolean) {
@@ -813,20 +871,39 @@ function minBy<T>(items: Array<T>, score: (item: T) => number) {
   return best
 }
 
-function matchesVenue(filter: DashboardFilters["venues"], value: string) {
-  return filter === "all" || filter.includes(value)
+function matchesVenue(unselectedVenues: ReadonlyArray<string>, value: string) {
+  return !unselectedVenues.includes(value.toLowerCase())
 }
 
 function selectedVenueList(
-  filter: DashboardFilters["venues"],
+  unselectedVenues: ReadonlyArray<string>,
   options: Array<string>
 ) {
-  if (filter === "all") {
-    return options
+  const excluded = new Set(unselectedVenues.map((venue) => venue.toLowerCase()))
+  return options.filter((venue) => !excluded.has(venue.toLowerCase()))
+}
+
+function mergeChartVenueSelection(
+  currentUnselected: ReadonlyArray<string>,
+  chartVenues: ReadonlyArray<string>,
+  nextSelection: "all" | Array<string>
+) {
+  const excluded = new Set(currentUnselected.map((venue) => venue.toLowerCase()))
+  const selectedInChart =
+    nextSelection === "all"
+      ? new Set(chartVenues.map((venue) => venue.toLowerCase()))
+      : new Set(nextSelection.map((venue) => venue.toLowerCase()))
+
+  for (const venue of chartVenues) {
+    const normalized = venue.toLowerCase()
+    if (selectedInChart.has(normalized)) {
+      excluded.delete(normalized)
+    } else {
+      excluded.add(normalized)
+    }
   }
 
-  const available = new Set(options)
-  return filter.filter((venue) => available.has(venue))
+  return [...excluded].sort((left, right) => left.localeCompare(right))
 }
 
 function venuesForSamples(samples: Array<Sample>) {

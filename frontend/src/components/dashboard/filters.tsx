@@ -2,7 +2,7 @@ import { PUBLIC_WINDOW_OPTIONS, type WindowOption } from "@/api/bench"
 
 export interface DashboardFilters {
   subtractNetworkFloor: boolean
-  venues: "all" | Array<string>
+  unselectedVenues: Array<string>
   window: WindowOption
 }
 
