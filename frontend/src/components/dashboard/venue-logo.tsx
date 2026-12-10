@@ -97,7 +97,7 @@ function logoSurfaceClass(venue: string) {
     case "aster":
       return "border-white/10 bg-[#050505]"
     case "atlas":
-      return "border-white/10 bg-[#0B0B0D]"
+      return "border-[#a77dff]/45 bg-[#140e24]"
     case "edgex":
       return "border-white/10 bg-[#121212]"
     case "extended":
