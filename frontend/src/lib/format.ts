@@ -36,6 +36,11 @@ const absBpsFormatter = new Intl.NumberFormat("en", {
   minimumFractionDigits: 0,
 })
 
+const ratioFormatter = new Intl.NumberFormat("en", {
+  maximumFractionDigits: 2,
+  minimumFractionDigits: 2,
+})
+
 const timeFormatter = new Intl.DateTimeFormat("en", {
   hour: "2-digit",
   minute: "2-digit",
@@ -48,6 +53,14 @@ export function formatLatency(ms: number | null | undefined) {
   }
 
   return `${latencyFormatter.format(ms)} ms`
+}
+
+export function formatRatio(value: number | null | undefined) {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return "-"
+  }
+
+  return `${ratioFormatter.format(value)}x`
 }
 
 export function formatCount(value: number | null | undefined) {

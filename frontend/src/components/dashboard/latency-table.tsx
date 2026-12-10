@@ -1,13 +1,16 @@
 import type { SummaryRow } from "@/api/bench"
 import { VenueName } from "@/components/dashboard/venue-logo"
-import { formatCount, formatLatency, formatPercent, formatUSD } from "@/lib/format"
+import { formatCount, formatLatency, formatPercent, formatRatio, formatUSD } from "@/lib/format"
 import {
   cancelP50,
   cancelP95,
   cancelP99,
   confirmP50,
   confirmP95,
+  confirmP95Ratio,
   confirmP99,
+  confirmTailRatio,
+  confirmTailSpreadMS,
   primaryLabel,
   summarySpeedBumpMS,
 } from "@/lib/latency-metric"
@@ -49,7 +52,7 @@ export function LatencyTable({
         ) : null}
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[1040px] border-collapse text-left text-[11px]">
+        <table className="w-full min-w-[1110px] border-collapse text-left text-[11px]">
           <thead className="bg-surface-2 text-muted-foreground">
             <tr>
               <HeaderCell>Venue</HeaderCell>
@@ -83,6 +86,15 @@ export function LatencyTable({
               >
                 p99
               </SortableHeaderCell>
+              <SortableHeaderCell
+                active={sort.key === "p99_p50"}
+                align="right"
+                direction={sort.direction}
+                onClick={() => setSort((current) => nextSort(current, "p99_p50"))}
+                title="Tail-to-median consistency ratio (p99 / p50). Lower is more consistent."
+              >
+                p99/p50
+              </SortableHeaderCell>
               <HeaderCell align="right">Cancel p50</HeaderCell>
               <HeaderCell align="right">Cancel p95</HeaderCell>
               <HeaderCell align="right">Cancel p99</HeaderCell>
@@ -96,7 +108,7 @@ export function LatencyTable({
               <TableLoadingRows />
             ) : displayRows.length === 0 ? (
               <tr>
-                <td colSpan={16} className="px-3 py-8 text-muted-foreground">
+                <td colSpan={17} className="px-3 py-8 text-muted-foreground">
                   No latency data is available for the selected filters.
                 </td>
               </tr>
@@ -118,6 +130,12 @@ export function LatencyTable({
                   <BodyCell align="right">{formatLatency(confirmP50(row, subtractNetworkFloor))}</BodyCell>
                   <BodyCell align="right">{formatLatency(confirmP95(row, subtractNetworkFloor))}</BodyCell>
                   <BodyCell align="right">{formatLatency(confirmP99(row, subtractNetworkFloor))}</BodyCell>
+                  <BodyCell
+                    align="right"
+                    title={tailRatioTooltip(row, subtractNetworkFloor)}
+                  >
+                    {formatRatio(confirmTailRatio(row, subtractNetworkFloor))}
+                  </BodyCell>
                   <BodyCell align="right">{formatLatency(cancelP50(row, subtractNetworkFloor))}</BodyCell>
                   <BodyCell align="right">{formatLatency(cancelP95(row, subtractNetworkFloor))}</BodyCell>
                   <BodyCell align="right">{formatLatency(cancelP99(row, subtractNetworkFloor))}</BodyCell>
@@ -145,7 +163,7 @@ function TableLoadingRows() {
     <>
       {Array.from({ length: 5 }).map((_, index) => (
         <tr key={index} className="border-t border-border/70">
-          {Array.from({ length: 16 }).map((__, cellIndex) => (
+          {Array.from({ length: 17 }).map((__, cellIndex) => (
             <td key={cellIndex} className="px-3 py-3">
               <div
                 className="h-3 animate-pulse rounded-sm bg-muted"
@@ -159,7 +177,7 @@ function TableLoadingRows() {
   )
 }
 
-type SortKey = "p50" | "p95" | "p99"
+type SortKey = "p50" | "p95" | "p99" | "p99_p50"
 type SortDirection = "asc" | "desc"
 
 interface SortState {
@@ -211,7 +229,28 @@ function sortValue(
       return confirmP95(row, subtractNetworkFloor)
     case "p99":
       return confirmP99(row, subtractNetworkFloor)
+    case "p99_p50":
+      return confirmTailRatio(row, subtractNetworkFloor)
   }
+}
+
+function tailRatioTooltip(row: SummaryRow, subtractNetworkFloor: boolean) {
+  const parts: Array<string> = []
+  const p99Ratio = confirmTailRatio(row, subtractNetworkFloor)
+  const p95Ratio = confirmP95Ratio(row, subtractNetworkFloor)
+  const tailSpread = confirmTailSpreadMS(row, subtractNetworkFloor)
+
+  if (p99Ratio !== undefined) {
+    parts.push(`p99/p50: ${formatRatio(p99Ratio)}`)
+  }
+  if (p95Ratio !== undefined) {
+    parts.push(`p95/p50: ${formatRatio(p95Ratio)}`)
+  }
+  if (tailSpread !== undefined) {
+    parts.push(`p99 - p50: ${formatLatency(tailSpread)}`)
+  }
+
+  return parts.length > 0 ? parts.join(" · ") : undefined
 }
 
 function compareLatencyValues(
@@ -276,12 +315,14 @@ function SortableHeaderCell({
   children,
   direction,
   onClick,
+  title,
 }: {
   active: boolean
   align?: "left" | "right"
   children: React.ReactNode
   direction: SortDirection
   onClick: () => void
+  title?: string
 }) {
   const Icon = active ? (direction === "asc" ? ArrowUp : ArrowDown) : ChevronsUpDown
 
@@ -295,12 +336,13 @@ function SortableHeaderCell({
       <button
         type="button"
         onClick={onClick}
-        className={`inline-flex items-center gap-1 text-[11px] ${
+        title={title}
+        className={`inline-flex items-center gap-1 whitespace-nowrap text-[11px] ${
           align === "right" ? "justify-end" : "justify-start"
         } w-full text-muted-foreground hover:text-foreground`}
       >
         <span>{children}</span>
-        <Icon className="size-3" aria-hidden />
+        <Icon className="size-3 shrink-0" aria-hidden />
       </button>
     </th>
   )
@@ -310,13 +352,19 @@ function BodyCell({
   align = "left",
   children,
   className,
+  title,
 }: {
   align?: "left" | "right"
   children: React.ReactNode
   className?: string
+  title?: string
 }) {
   return (
-    <td className={`tabular px-3 py-2 ${className ?? ""}`} style={{ textAlign: align }}>
+    <td
+      className={`tabular px-3 py-2 ${className ?? ""}`}
+      style={{ textAlign: align }}
+      title={title}
+    >
       {children}
     </td>
   )

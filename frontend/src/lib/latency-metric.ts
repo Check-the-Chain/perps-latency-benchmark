@@ -44,6 +44,41 @@ export function confirmP999(row: SummaryRow, subtractNetworkFloor = false) {
   )
 }
 
+export function confirmTailRatio(row: SummaryRow, subtractNetworkFloor = false) {
+  return latencyRatio(
+    confirmP99(row, subtractNetworkFloor),
+    confirmP50(row, subtractNetworkFloor)
+  )
+}
+
+export function confirmP95Ratio(row: SummaryRow, subtractNetworkFloor = false) {
+  return latencyRatio(
+    confirmP95(row, subtractNetworkFloor),
+    confirmP50(row, subtractNetworkFloor)
+  )
+}
+
+export function confirmTailSpreadMS(row: SummaryRow, subtractNetworkFloor = false) {
+  const p50 = confirmP50(row, subtractNetworkFloor)
+  const p99 = confirmP99(row, subtractNetworkFloor)
+  if (!Number.isFinite(p50) || !Number.isFinite(p99) || p50 <= 0 || p99 < 0) {
+    return undefined
+  }
+  return Math.max(p99 - p50, 0)
+}
+
+function latencyRatio(numerator: number, denominator: number) {
+  if (
+    !Number.isFinite(numerator) ||
+    !Number.isFinite(denominator) ||
+    denominator <= 0 ||
+    numerator < 0
+  ) {
+    return undefined
+  }
+  return numerator / denominator
+}
+
 export function confirmSampleMs(sample: Sample, subtractNetworkFloor = false) {
   if (sample.confirm_ns && sample.confirm_ns > 0) {
     return nsToMs(
