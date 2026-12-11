@@ -30,6 +30,13 @@ func (a *Aggregator) AddBlock(timestampMs, txCount int64) {
 	a.add(timestampMs, BucketDelta{TxCount: txCount, BlockCount: 1})
 }
 
+func (a *Aggregator) AddTxCount(timestampMs, txCount int64) {
+	if txCount <= 0 {
+		return
+	}
+	a.add(timestampMs, BucketDelta{TxCount: txCount})
+}
+
 func (a *Aggregator) DropBucketAt(t time.Time) {
 	start := a.bucketStart(t.UnixMilli())
 	a.mu.Lock()

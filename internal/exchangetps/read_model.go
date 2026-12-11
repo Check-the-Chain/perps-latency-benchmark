@@ -239,6 +239,8 @@ func (q SourceQuality) String() string {
 		return "block-derived"
 	case SourceQualityProviderReported:
 		return "provider-reported"
+	case SourceQualityStreamDerived:
+		return "stream-derived"
 	default:
 		return "unknown"
 	}

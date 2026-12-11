@@ -31,7 +31,7 @@ A Throughput Bucket is a compact aggregate for one venue and one UTC bucket star
 
 ## Source Quality
 
-Source Quality describes how a venue's Throughput Bucket was produced. Block-derived data is exact for the observed stream. Provider-reported data is accepted from a venue or third-party metric endpoint and may be converted into integer counts.
+Source Quality describes how a venue's Throughput Bucket was produced. Block-derived data is exact for the observed stream. Provider-reported data is accepted from a venue or third-party metric endpoint and may be converted into integer counts. Stream-derived data is estimated from a monotonic public stream sequence counter when a venue has no public block-count or TPS endpoint.
 
 ## Funding Monitor
 
