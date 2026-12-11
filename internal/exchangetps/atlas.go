@@ -27,7 +27,7 @@ const (
 	atlasPingInterval           = 25 * time.Second
 	atlasMaxInterpolatedGap     = 2 * time.Minute
 	atlasResetDetectWindow      = 2 * time.Second
-	atlasMaxSaneInputsPerSecond = 1_000_000
+	atlasMaxSaneInputsPerSecond = 10_000
 	atlasHealthySessionDuration = 30 * time.Second
 	atlasIncompleteBucketGrace  = 5 * time.Second
 )
@@ -444,7 +444,8 @@ func (c *AtlasCollector) handleMessage(data []byte, state *atlasSessionState) er
 		return nil
 	case "stream.order_book":
 		var params struct {
-			Data struct {
+			Snapshot bool `json:"snapshot"`
+			Data     struct {
 				UpdateID  string `json:"updateId"`
 				Timestamp int64  `json:"timestamp"`
 			} `json:"data"`
@@ -456,9 +457,31 @@ func (c *AtlasCollector) handleMessage(data []byte, state *atlasSessionState) er
 		if err != nil {
 			return fmt.Errorf("parse atlas updateId %q: %w", params.Data.UpdateID, err)
 		}
+		if params.Snapshot {
+			c.recordSnapshot(params.Data.Timestamp, updateID)
+			return nil
+		}
 		c.recordUpdate(params.Data.Timestamp, updateID)
 	}
 	return nil
+}
+
+// recordSnapshot advances the monotonic baseline to the highest observed snapshot
+// updateId without counting deltas, so a stale cold-market snapshot arriving before
+// an active market's snapshot at connect never attributes historical IDs to a bucket.
+func (c *AtlasCollector) recordSnapshot(timestampMs, updateID int64) {
+	if timestampMs <= 0 || updateID <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.hasLastUpdate || updateID > c.lastUpdateID {
+		c.hasLastUpdate = true
+		c.lastUpdateID = updateID
+		if timestampMs > c.lastTimestampMs {
+			c.lastTimestampMs = timestampMs
+		}
+	}
 }
 
 func (c *AtlasCollector) recordUpdate(timestampMs, updateID int64) {
@@ -552,11 +575,7 @@ func (c *AtlasCollector) rebaselineLocked(prevTsMs, newTsMs, newUpdateID int64) 
 	newTime := time.UnixMilli(newTsMs).UTC()
 	dropTimes := []time.Time{newTime}
 	if prevTsMs > 0 {
-		prevTime := time.UnixMilli(prevTsMs).UTC()
-		prevEnd := prevTime.Truncate(time.Minute).Add(time.Minute)
-		if prevEnd.Sub(prevTime) > atlasIncompleteBucketGrace {
-			dropTimes = append(dropTimes, prevTime)
-		}
+		dropTimes = append(dropTimes, time.UnixMilli(prevTsMs).UTC())
 	}
 	return dropTimes
 }

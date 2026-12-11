@@ -384,13 +384,13 @@ func TestAtlasCollectorRebaselinesOnForwardJumpExceedingRateCap(t *testing.T) {
 	}
 
 	collector.recordUpdate(base.Add(1*time.Second).UnixMilli(), 1_000)
-	collector.recordUpdate(base.Add(2*time.Second).UnixMilli(), 1_050)
-	// Epoch/sequence jump (+50,000,000 in 1s): rejected by rate cap, re-baseline and drop partial base bucket.
-	collector.recordUpdate(base.Add(3*time.Second).UnixMilli(), 50_001_050)
-	collector.recordUpdate(base.Add(59*time.Second).UnixMilli(), 50_001_200)
+	collector.recordUpdate(base.Add(57*time.Second).UnixMilli(), 1_050)
+	// Wide jump (+25,000 in 1s, over 10k/s cap): rejected by rate cap, re-baseline and drop base even within last 5s.
+	collector.recordUpdate(base.Add(58*time.Second).UnixMilli(), 26_050)
+	collector.recordUpdate(base.Add(59*time.Second).UnixMilli(), 26_200)
 	nextMin := base.Add(time.Minute)
-	collector.recordUpdate(nextMin.Add(1*time.Second).UnixMilli(), 50_001_240)  // +20 in nextMin
-	collector.recordUpdate(nextMin.Add(10*time.Second).UnixMilli(), 50_001_300) // +60
+	collector.recordUpdate(nextMin.Add(1*time.Second).UnixMilli(), 26_240)  // +20 in nextMin
+	collector.recordUpdate(nextMin.Add(10*time.Second).UnixMilli(), 26_300) // +60
 
 	if err := collector.Aggregator.Flush(ctx, store, true); err != nil {
 		t.Fatal(err)
@@ -405,6 +405,51 @@ func TestAtlasCollectorRebaselinesOnForwardJumpExceedingRateCap(t *testing.T) {
 	}
 	if !series.Series[0].BucketStart.Equal(nextMin) || series.Series[0].TxCount != 80 {
 		t.Fatalf("unexpected row after rate-cap jump: %+v", series.Series[0])
+	}
+}
+
+func TestAtlasCollectorStaleSnapshotAtConnectDoesNotCountDelta(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "exchange_tps.db")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	base := time.Unix(1_778_391_960, 0).UTC().Truncate(time.Minute)
+	nextMin := base.Add(time.Minute)
+	collector := &AtlasCollector{
+		Aggregator:          NewAggregator("atlas", time.Minute),
+		ignoreThroughBucket: base.Unix(),
+	}
+
+	// Cold market snapshot from 90s earlier arrives first, followed by active market snapshot
+	// right after the minute boundary, followed by another cold snapshot out of order, then real deltas.
+	frames := []string{
+		`{"jsonrpc":"2.0","method":"stream.order_book","params":{"subscriptionId":"sub_cold","seq":"1","snapshot":true,"data":{"marketId":4294967323,"symbol":"ANTUSDT-PERP","updateId":"1000","bids":[],"asks":[],"timestamp":` + formatInt64(base.Add(-30*time.Second).UnixMilli()) + `}}}`,
+		`{"jsonrpc":"2.0","method":"stream.order_book","params":{"subscriptionId":"sub_btc","seq":"1","snapshot":true,"data":{"marketId":4294967297,"symbol":"BTCUSDT-PERP","updateId":"19000","bids":[],"asks":[],"timestamp":` + formatInt64(nextMin.Add(100*time.Millisecond).UnixMilli()) + `}}}`,
+		`{"jsonrpc":"2.0","method":"stream.order_book","params":{"subscriptionId":"sub_cold2","seq":"1","snapshot":true,"data":{"marketId":4294967321,"symbol":"DRAMUSDT-PERP","updateId":"5000","bids":[],"asks":[],"timestamp":` + formatInt64(base.Add(-10*time.Second).UnixMilli()) + `}}}`,
+		`{"jsonrpc":"2.0","method":"stream.order_book","params":{"subscriptionId":"sub_btc","seq":"2","snapshot":false,"data":{"marketId":4294967297,"symbol":"BTCUSDT-PERP","prevUpdateId":"19000","updateId":"19050","bids":[],"asks":[],"timestamp":` + formatInt64(nextMin.Add(500*time.Millisecond).UnixMilli()) + `}}}`,
+	}
+	for _, frame := range frames {
+		if err := collector.handleMessage([]byte(frame), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := collector.Aggregator.Flush(ctx, store, true); err != nil {
+		t.Fatal(err)
+	}
+
+	series, err := store.RecentSeries(ctx, SeriesBucket1m, base.Add(-2*time.Minute), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(series.Series) != 1 {
+		t.Fatalf("rows = %d, want 1: %+v", len(series.Series), series.Series)
+	}
+	if !series.Series[0].BucketStart.Equal(nextMin) || series.Series[0].TxCount != 50 {
+		t.Fatalf("unexpected row after stale snapshots: %+v", series.Series[0])
 	}
 }
 
