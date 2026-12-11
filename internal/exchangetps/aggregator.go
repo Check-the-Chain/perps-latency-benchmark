@@ -30,6 +30,13 @@ func (a *Aggregator) AddBlock(timestampMs, txCount int64) {
 	a.add(timestampMs, BucketDelta{TxCount: txCount, BlockCount: 1})
 }
 
+func (a *Aggregator) AddTxCount(timestampMs, txCount int64) {
+	if txCount <= 0 {
+		return
+	}
+	a.add(timestampMs, BucketDelta{TxCount: txCount})
+}
+
 func (a *Aggregator) DropBucketAt(t time.Time) {
 	start := a.bucketStart(t.UnixMilli())
 	a.mu.Lock()
@@ -58,7 +65,10 @@ func (a *Aggregator) AddTransaction(timestampMs int64, action, errorText string)
 }
 
 func (a *Aggregator) Flush(ctx context.Context, store *Store, all bool) error {
-	now := time.Now()
+	return a.FlushAt(ctx, store, time.Now(), all)
+}
+
+func (a *Aggregator) FlushAt(ctx context.Context, store *Store, now time.Time, all bool) error {
 	deltas := a.drain(now, all)
 	if len(deltas) == 0 {
 		return nil

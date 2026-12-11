@@ -23,6 +23,7 @@ const (
 	SourceQualityUnknown          SourceQuality = 0
 	SourceQualityBlockDerived     SourceQuality = 1
 	SourceQualityProviderReported SourceQuality = 2
+	SourceQualityStreamDerived    SourceQuality = 3
 )
 
 type BucketDelta struct {

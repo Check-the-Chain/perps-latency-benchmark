@@ -17,6 +17,8 @@ type RunnerConfig struct {
 	StorePath                         string
 	MinuteRetention                   time.Duration
 	AsterWSURL                        string
+	AtlasWSURL                        string
+	AtlasMarketRPCURL                 string
 	HyperliquidWSURL                  string
 	HyperliquidExplorerURL            string
 	HyperliquidActionSamplesPerMinute int
@@ -56,6 +58,13 @@ func NewCollector(venue string, cfg RunnerConfig) (Collector, error) {
 		return &AsterCollector{
 			WSURL:         cfg.AsterWSURL,
 			Aggregator:    NewAggregator("aster", time.Minute),
+			FlushInterval: cfg.FlushInterval,
+		}, nil
+	case "atlas":
+		return &AtlasCollector{
+			WSURL:         cfg.AtlasWSURL,
+			MarketRPCURL:  cfg.AtlasMarketRPCURL,
+			Aggregator:    NewAggregator("atlas", time.Minute),
 			FlushInterval: cfg.FlushInterval,
 		}, nil
 	case "lighter":
