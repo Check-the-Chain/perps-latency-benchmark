@@ -65,7 +65,10 @@ func (a *Aggregator) AddTransaction(timestampMs int64, action, errorText string)
 }
 
 func (a *Aggregator) Flush(ctx context.Context, store *Store, all bool) error {
-	now := time.Now()
+	return a.FlushAt(ctx, store, time.Now(), all)
+}
+
+func (a *Aggregator) FlushAt(ctx context.Context, store *Store, now time.Time, all bool) error {
 	deltas := a.drain(now, all)
 	if len(deltas) == 0 {
 		return nil

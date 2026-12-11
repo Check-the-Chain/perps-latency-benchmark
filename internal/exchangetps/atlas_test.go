@@ -327,6 +327,133 @@ func TestAtlasHandleMessageFailsSessionWhenAllSubscriptionsClose(t *testing.T) {
 	}
 }
 
+func TestAtlasCollectorRebaselinesOnSequenceReset(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "exchange_tps.db")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	base := time.Unix(1_778_391_960, 0).UTC().Truncate(time.Minute)
+	collector := &AtlasCollector{
+		Aggregator: NewAggregator("atlas", time.Minute),
+	}
+
+	collector.recordUpdate(base.Add(1*time.Second).UnixMilli(), 10_000)
+	collector.recordUpdate(base.Add(2*time.Second).UnixMilli(), 10_050)
+	// Normal cross-market out-of-order jitter (< 2s): ignored, does not reset.
+	collector.recordUpdate(base.Add(2100*time.Millisecond).UnixMilli(), 10_040)
+	// True sequence reset (>= 2s later with lower updateId): re-baseline and drop partial base bucket.
+	collector.recordUpdate(base.Add(5*time.Second).UnixMilli(), 10)
+	// Subsequent updates in base are ignored; next full minute resumes cleanly.
+	collector.recordUpdate(base.Add(59*time.Second).UnixMilli(), 80)
+	nextMin := base.Add(time.Minute)
+	collector.recordUpdate(nextMin.Add(1*time.Second).UnixMilli(), 100)  // 1s in base (ignored), 1s in nextMin (+10)
+	collector.recordUpdate(nextMin.Add(10*time.Second).UnixMilli(), 145) // +45
+
+	if err := collector.Aggregator.Flush(ctx, store, true); err != nil {
+		t.Fatal(err)
+	}
+
+	series, err := store.RecentSeries(ctx, SeriesBucket1m, base.Add(-time.Second), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(series.Series) != 1 {
+		t.Fatalf("rows = %d, want 1: %+v", len(series.Series), series.Series)
+	}
+	if !series.Series[0].BucketStart.Equal(nextMin) || series.Series[0].TxCount != 55 {
+		t.Fatalf("unexpected row after sequence reset: %+v", series.Series[0])
+	}
+}
+
+func TestAtlasCollectorRebaselinesOnForwardJumpExceedingRateCap(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "exchange_tps.db")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	base := time.Unix(1_778_391_960, 0).UTC().Truncate(time.Minute)
+	collector := &AtlasCollector{
+		Aggregator: NewAggregator("atlas", time.Minute),
+	}
+
+	collector.recordUpdate(base.Add(1*time.Second).UnixMilli(), 1_000)
+	collector.recordUpdate(base.Add(2*time.Second).UnixMilli(), 1_050)
+	// Epoch/sequence jump (+50,000,000 in 1s): rejected by rate cap, re-baseline and drop partial base bucket.
+	collector.recordUpdate(base.Add(3*time.Second).UnixMilli(), 50_001_050)
+	collector.recordUpdate(base.Add(59*time.Second).UnixMilli(), 50_001_200)
+	nextMin := base.Add(time.Minute)
+	collector.recordUpdate(nextMin.Add(1*time.Second).UnixMilli(), 50_001_240)  // +20 in nextMin
+	collector.recordUpdate(nextMin.Add(10*time.Second).UnixMilli(), 50_001_300) // +60
+
+	if err := collector.Aggregator.Flush(ctx, store, true); err != nil {
+		t.Fatal(err)
+	}
+
+	series, err := store.RecentSeries(ctx, SeriesBucket1m, base.Add(-time.Second), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(series.Series) != 1 {
+		t.Fatalf("rows = %d, want 1: %+v", len(series.Series), series.Series)
+	}
+	if !series.Series[0].BucketStart.Equal(nextMin) || series.Series[0].TxCount != 80 {
+		t.Fatalf("unexpected row after rate-cap jump: %+v", series.Series[0])
+	}
+}
+
+func TestAtlasCollectorDoesNotFlushIncompleteBucketDuringStall(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "exchange_tps.db")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	m0 := time.Unix(1_778_391_960, 0).UTC().Truncate(time.Minute)
+	m1 := m0.Add(time.Minute)
+	collector := &AtlasCollector{
+		Aggregator: NewAggregator("atlas", time.Minute),
+	}
+
+	// Complete m0, then record only 20s of m1 before stalling.
+	collector.recordUpdate(m0.Add(1*time.Second).UnixMilli(), 1000)
+	collector.recordUpdate(m0.Add(59*time.Second).UnixMilli(), 1100)
+	collector.recordUpdate(m1.Add(1*time.Second).UnixMilli(), 1120)  // +10 to m0, +10 to m1
+	collector.recordUpdate(m1.Add(20*time.Second).UnixMilli(), 1160) // +40 to m1
+
+	// Flush while stalled: m0 is complete (streamTime is m1+20s) and flushes,
+	// while incomplete m1 must remain pending despite wall-clock being past m1.
+	if err := collector.flush(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stream resumes after a 3-minute stall (>2m): incomplete m1 is dropped before ever being flushed.
+	m4 := m1.Add(3 * time.Minute)
+	collector.recordUpdate(m4.Add(10*time.Second).UnixMilli(), 50_000)
+	if err := collector.flush(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+
+	series, err := store.RecentSeries(ctx, SeriesBucket1m, m0.Add(-time.Second), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(series.Series) != 1 {
+		t.Fatalf("rows = %d, want only complete m0: %+v", len(series.Series), series.Series)
+	}
+	if !series.Series[0].BucketStart.Equal(m0) || series.Series[0].TxCount != 110 {
+		t.Fatalf("unexpected row: %+v", series.Series[0])
+	}
+}
+
 func formatInt64(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)

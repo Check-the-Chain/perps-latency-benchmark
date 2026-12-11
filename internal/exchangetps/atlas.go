@@ -26,6 +26,8 @@ const (
 	atlasReadTimeout            = 60 * time.Second
 	atlasPingInterval           = 25 * time.Second
 	atlasMaxInterpolatedGap     = 2 * time.Minute
+	atlasResetDetectWindow      = 2 * time.Second
+	atlasMaxSaneInputsPerSecond = 1_000_000
 	atlasHealthySessionDuration = 30 * time.Second
 	atlasIncompleteBucketGrace  = 5 * time.Second
 )
@@ -77,7 +79,7 @@ func (c *AtlasCollector) Run(ctx context.Context, store *Store) error {
 		Venue:         "atlas",
 		Quality:       SourceQualityStreamDerived,
 		BucketSeconds: c.Aggregator.BucketSeconds(),
-		Description:   "Derived from ATLAS public market/ws order_book global updateId deltas (shared core sequence space; includes non-order/system inputs; no public block txCount endpoint)",
+		Description:   "ATLAS matching-engine inputs per second (order book updates including places, cancels, and system inputs; not trades), derived from public market/ws order_book global updateId deltas (no public block txCount endpoint)",
 	}); err != nil {
 		return err
 	}
@@ -102,7 +104,7 @@ func (c *AtlasCollector) Run(ctx context.Context, store *Store) error {
 		for {
 			select {
 			case <-ticker.C:
-				if err := c.Aggregator.Flush(ctx, store, false); err != nil {
+				if err := c.flush(ctx, store); err != nil {
 					log.Printf("atlas tps flush failed: %v", err)
 				}
 			case <-done:
@@ -114,6 +116,7 @@ func (c *AtlasCollector) Run(ctx context.Context, store *Store) error {
 	}()
 
 	backoff := time.Second
+reconnectLoop:
 	for ctx.Err() == nil {
 		startedAt := time.Now()
 		err := c.runSession(ctx, wsURL, marketRPCURL)
@@ -127,16 +130,37 @@ func (c *AtlasCollector) Run(ctx context.Context, store *Store) error {
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
-			break
+			break reconnectLoop
 		}
 		if backoff < 30*time.Second {
 			backoff *= 2
 		}
 	}
-	if err := c.Aggregator.Flush(context.Background(), store, false); err != nil {
+	// Flush only finalized buckets on exit (all=false), matching HyperliquidCollector so
+	// an incomplete current minute is never written as complete on shutdown.
+	if err := c.flush(context.Background(), store); err != nil {
 		return err
 	}
 	return ctx.Err()
+}
+
+// flush persists only buckets finalized by both wall-clock time and the latest observed
+// ATLAS stream timestamp, preventing a stalled stream from flushing a partial minute
+// before a >2m gap or disconnect drops it.
+func (c *AtlasCollector) flush(ctx context.Context, store *Store) error {
+	c.mu.Lock()
+	hasLast := c.hasLastUpdate
+	lastTsMs := c.lastTimestampMs
+	c.mu.Unlock()
+	if !hasLast || lastTsMs <= 0 {
+		return nil
+	}
+	asOf := time.Now().UTC()
+	streamTime := time.UnixMilli(lastTsMs).UTC()
+	if streamTime.Before(asOf) {
+		asOf = streamTime
+	}
+	return c.Aggregator.FlushAt(ctx, store, asOf, false)
 }
 
 func (c *AtlasCollector) runSession(ctx context.Context, wsURL, marketRPCURL string) error {
@@ -229,7 +253,6 @@ func (c *AtlasCollector) runSession(ctx context.Context, wsURL, marketRPCURL str
 
 type atlasSessionState struct {
 	pendingSubs int
-	subErrors   int
 	activeSubs  map[string]struct{}
 }
 
@@ -377,12 +400,9 @@ func (c *AtlasCollector) handleMessage(data []byte, state *atlasSessionState) er
 			state.pendingSubs--
 		}
 		if msg.Error != nil {
-			if state != nil {
-				state.subErrors++
-				if state.pendingSubs == 0 && len(state.activeSubs) == 0 {
-					return atlasFatalSessionError{
-						err: fmt.Errorf("all atlas subscriptions failed (last error %d: %s)", msg.Error.Code, msg.Error.Message),
-					}
+			if state != nil && state.pendingSubs == 0 && len(state.activeSubs) == 0 {
+				return atlasFatalSessionError{
+					err: fmt.Errorf("all atlas subscriptions failed (last error %d: %s)", msg.Error.Code, msg.Error.Message),
 				}
 			}
 			log.Printf("atlas tps subscribe error %d: %s", msg.Error.Code, msg.Error.Message)
@@ -447,7 +467,6 @@ func (c *AtlasCollector) recordUpdate(timestampMs, updateID int64) {
 	}
 
 	var allocations []atlasMinuteAllocation
-	var dropTimes []time.Time
 
 	c.mu.Lock()
 	if !c.hasLastUpdate {
@@ -458,6 +477,20 @@ func (c *AtlasCollector) recordUpdate(timestampMs, updateID int64) {
 		return
 	}
 	if updateID <= c.lastUpdateID {
+		// Staggered market publishers can deliver slightly older updateIds out of order.
+		// Only treat a lower updateId as a sequence reset once server time advances well
+		// past the last observed timestamp.
+		if updateID < c.lastUpdateID && timestampMs-c.lastTimestampMs >= atlasResetDetectWindow.Milliseconds() {
+			prevID := c.lastUpdateID
+			prevTs := c.lastTimestampMs
+			dropTimes := c.rebaselineLocked(prevTs, timestampMs, updateID)
+			c.mu.Unlock()
+			log.Printf("atlas tps sequence reset detected: prev=%d new=%d after %dms; re-baselined", prevID, updateID, timestampMs-prevTs)
+			for _, t := range dropTimes {
+				c.Aggregator.DropBucketAt(t)
+			}
+			return
+		}
 		c.mu.Unlock()
 		return
 	}
@@ -468,26 +501,31 @@ func (c *AtlasCollector) recordUpdate(timestampMs, updateID int64) {
 	}
 	prevTs := c.lastTimestampMs
 	delta := updateID - c.lastUpdateID
-	c.lastUpdateID = updateID
-	c.lastTimestampMs = effectiveTs
+	elapsedMs := effectiveTs - prevTs
 
-	if effectiveTs-prevTs > atlasMaxInterpolatedGap.Milliseconds() {
-		curBucket := floorUnix(effectiveTs/1000, 60)
-		if curBucket > c.ignoreThroughBucket {
-			c.ignoreThroughBucket = curBucket
-		}
-		dropTimes = []time.Time{
-			time.UnixMilli(prevTs).UTC(),
-			time.UnixMilli(effectiveTs).UTC(),
-		}
+	if elapsedMs > atlasMaxInterpolatedGap.Milliseconds() {
+		dropTimes := c.rebaselineLocked(prevTs, effectiveTs, updateID)
 		c.mu.Unlock()
-		log.Printf("atlas tps update gap %dms exceeded %s; re-baselined at updateId=%d", effectiveTs-prevTs, atlasMaxInterpolatedGap, updateID)
+		log.Printf("atlas tps update gap %dms exceeded %s; re-baselined at updateId=%d", elapsedMs, atlasMaxInterpolatedGap, updateID)
 		for _, t := range dropTimes {
 			c.Aggregator.DropBucketAt(t)
 		}
 		return
 	}
 
+	maxAllowedDelta := atlasMaxSaneDelta(elapsedMs)
+	if delta > maxAllowedDelta {
+		dropTimes := c.rebaselineLocked(prevTs, effectiveTs, updateID)
+		c.mu.Unlock()
+		log.Printf("atlas tps update jump delta=%d in %dms exceeded sanity cap %d; re-baselined at updateId=%d", delta, elapsedMs, maxAllowedDelta, updateID)
+		for _, t := range dropTimes {
+			c.Aggregator.DropBucketAt(t)
+		}
+		return
+	}
+
+	c.lastUpdateID = updateID
+	c.lastTimestampMs = effectiveTs
 	rawAllocations := splitDeltaAcrossMinutes(prevTs, effectiveTs, delta)
 	ignoreThrough := c.ignoreThroughBucket
 	c.mu.Unlock()
@@ -503,6 +541,35 @@ func (c *AtlasCollector) recordUpdate(timestampMs, updateID int64) {
 	}
 }
 
+func (c *AtlasCollector) rebaselineLocked(prevTsMs, newTsMs, newUpdateID int64) []time.Time {
+	curBucket := floorUnix(newTsMs/1000, 60)
+	if curBucket > c.ignoreThroughBucket {
+		c.ignoreThroughBucket = curBucket
+	}
+	c.lastUpdateID = newUpdateID
+	c.lastTimestampMs = newTsMs
+
+	newTime := time.UnixMilli(newTsMs).UTC()
+	dropTimes := []time.Time{newTime}
+	if prevTsMs > 0 {
+		prevTime := time.UnixMilli(prevTsMs).UTC()
+		prevEnd := prevTime.Truncate(time.Minute).Add(time.Minute)
+		if prevEnd.Sub(prevTime) > atlasIncompleteBucketGrace {
+			dropTimes = append(dropTimes, prevTime)
+		}
+	}
+	return dropTimes
+}
+
+func atlasMaxSaneDelta(elapsedMs int64) int64 {
+	windowMs := max(elapsedMs, 1000)
+	return (windowMs * atlasMaxSaneInputsPerSecond) / 1000
+}
+
+// splitDeltaAcrossMinutes distributes an updateId delta across all UTC minute buckets
+// spanned by [startMs, endMs] proportionally to elapsed milliseconds in each bucket.
+// Short gaps up to atlasMaxInterpolatedGap (2m) are therefore spread evenly across the
+// spanned minutes while conserving the exact integer delta; longer gaps re-baseline.
 func splitDeltaAcrossMinutes(startMs, endMs, delta int64) []atlasMinuteAllocation {
 	if delta <= 0 {
 		return nil
